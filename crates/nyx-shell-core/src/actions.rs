@@ -15,10 +15,16 @@ use std::path::{Path, PathBuf};
 pub enum Route {
     /// `Panel1.Toggle` on a GTK panel's bus name.
     Panel1Toggle { bus: String },
+    /// A zero-arg D-Bus method call on the session bus.
+    DbusCall { bus: String, path: String, interface: String, method: String },
     /// One line on the switcher's socket (`overview`); the time is added when sent.
     Switcher { line: String },
     /// A fixed program and arguments.
     Launch { argv: Vec<String> },
+    /// Focus a numbered workspace (validated integer arg).
+    WorkspaceFocus,
+    /// Launch an installed `.desktop` application ID via `gtk-launch`.
+    AppLaunch { launcher: String },
     /// Toggle an overlay in the registry.
     Overlay { id: String },
     /// An `ActionInvoked` event to the component's connection.
@@ -28,9 +34,10 @@ pub enum Route {
 impl Route {
     pub fn label(&self) -> String {
         match self {
-            Route::Panel1Toggle { .. } => "dbus".into(),
+            Route::Panel1Toggle { .. } | Route::DbusCall { .. } => "dbus".into(),
             Route::Switcher { .. } => "socket".into(),
-            Route::Launch { .. } => "launch".into(),
+            Route::Launch { .. } | Route::AppLaunch { .. } => "launch".into(),
+            Route::WorkspaceFocus => "compositor".into(),
             Route::Overlay { .. } => "overlay".into(),
             Route::Component { component, .. } => format!("component:{component}"),
         }
@@ -38,7 +45,15 @@ impl Route {
 
     /// Whether it reaches outside Shell Core's own clients (refused in read-only mode).
     pub fn external(&self) -> bool {
-        matches!(self, Route::Panel1Toggle { .. } | Route::Switcher { .. } | Route::Launch { .. })
+        matches!(
+            self,
+            Route::Panel1Toggle { .. }
+                | Route::DbusCall { .. }
+                | Route::Switcher { .. }
+                | Route::Launch { .. }
+                | Route::WorkspaceFocus
+                | Route::AppLaunch { .. }
+        )
     }
 }
 
@@ -50,11 +65,19 @@ struct Builtin {
     title: &'static str,
 }
 
+pub const NOTIFICATIONS_BUS: &str = "io.github.design_nexus.nyx.Notifications";
+const NOTIFICATIONS_PATH: &str = "/io/github/design_nexus/nyx/Notifications";
+const NOTIFICATIONS_IFACE: &str = "io.github.design_nexus.nyx.Notifications1";
+
 const BUILTINS: &[Builtin] = &[
     Builtin { id: "shell.control-center.toggle", title: "Control Center" },
     Builtin { id: "shell.notification-center.toggle", title: "Notification Center" },
     Builtin { id: "shell.switcher.overview", title: "Window overview" },
     Builtin { id: "shell.glimpse.toggle", title: "Glimpse" },
+    Builtin { id: "session.lock", title: "Lock session" },
+    Builtin { id: "notifications.toggle-dnd", title: "Toggle Do Not Disturb" },
+    Builtin { id: "workspace.focus", title: "Focus workspace" },
+    Builtin { id: "app.launch", title: "Launch application" },
 ];
 
 /// What the built-in routes need to know about the system.
@@ -64,6 +87,8 @@ pub struct Environment {
     pub buses: BTreeSet<String>,
     pub switcher_socket: Option<PathBuf>,
     pub glimpse: Option<PathBuf>,
+    pub loginctl: Option<PathBuf>,
+    pub gtk_launch: Option<PathBuf>,
 }
 
 impl Environment {
@@ -73,12 +98,26 @@ impl Environment {
         let switcher_socket = std::env::var_os("NYX_SWITCHER_SOCKET")
             .map(PathBuf::from)
             .or_else(|| runtime.map(|r| r.join("nyx-switcher.sock")));
-        Environment { buses: BTreeSet::new(), switcher_socket, glimpse: which("nyx-glimpse") }
+        Environment {
+            buses: BTreeSet::new(),
+            switcher_socket,
+            glimpse: which("nyx-glimpse"),
+            loginctl: which("loginctl"),
+            gtk_launch: which("gtk-launch"),
+        }
     }
 
     fn switcher_up(&self) -> bool {
         self.switcher_socket.as_deref().is_some_and(is_socket)
     }
+}
+
+/// Validate a `.desktop` application ID for `app.launch`.
+pub fn valid_desktop_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
 fn is_socket(p: &Path) -> bool {
@@ -119,7 +158,11 @@ pub fn list(env: &Environment, overlays: &Overlays, components: &Components) -> 
                     format!("socket:{}", env.switcher_socket.as_deref().map(|p| p.display().to_string()).unwrap_or_default()),
                     env.switcher_up(),
                 ),
-                _ => ("launch:nyx-glimpse".into(), env.glimpse.is_some()),
+                "shell.glimpse.toggle" => ("launch:nyx-glimpse".into(), env.glimpse.is_some()),
+                "session.lock" => ("launch:loginctl".into(), env.loginctl.is_some()),
+                "notifications.toggle-dnd" => (format!("dbus:{NOTIFICATIONS_BUS}"), env.buses.contains(NOTIFICATIONS_BUS)),
+                "workspace.focus" => ("compositor:hyprland".into(), true),
+                _ => ("launch:gtk-launch".into(), env.gtk_launch.is_some()),
             };
             ActionInfo { id: b.id.into(), title: b.title.into(), owner, available }
         })
@@ -158,6 +201,26 @@ pub fn resolve(id: &str, env: &Environment, overlays: &Overlays, components: &Co
             let program = env.glimpse.as_ref().ok_or_else(|| ErrorBody::new(ErrorCode::Unavailable, "nyx-glimpse isn't installed"))?;
             return Ok(Route::Launch { argv: vec![program.display().to_string(), "--toggle".into()] });
         }
+        "session.lock" => {
+            let program = env.loginctl.as_ref().ok_or_else(|| ErrorBody::new(ErrorCode::Unavailable, "loginctl isn't installed"))?;
+            return Ok(Route::Launch { argv: vec![program.display().to_string(), "lock-session".into()] });
+        }
+        "notifications.toggle-dnd" => {
+            if !env.buses.contains(NOTIFICATIONS_BUS) {
+                return Err(unavailable(NOTIFICATIONS_BUS));
+            }
+            return Ok(Route::DbusCall {
+                bus: NOTIFICATIONS_BUS.into(),
+                path: NOTIFICATIONS_PATH.into(),
+                interface: NOTIFICATIONS_IFACE.into(),
+                method: "ToggleDnd".into(),
+            });
+        }
+        "workspace.focus" => return Ok(Route::WorkspaceFocus),
+        "app.launch" => {
+            let program = env.gtk_launch.as_ref().ok_or_else(|| ErrorBody::new(ErrorCode::Unavailable, "gtk-launch isn't installed"))?;
+            return Ok(Route::AppLaunch { launcher: program.display().to_string() });
+        }
         _ => {}
     }
     if let Some(overlay) = id.strip_prefix(OVERLAY_TOGGLE) {
@@ -181,7 +244,34 @@ mod tests {
     use std::time::Instant;
 
     fn env() -> Environment {
-        Environment { buses: BTreeSet::new(), switcher_socket: Some("/nonexistent/sock".into()), glimpse: None }
+        Environment {
+            buses: BTreeSet::new(),
+            switcher_socket: Some("/nonexistent/sock".into()),
+            glimpse: None,
+            loginctl: None,
+            gtk_launch: None,
+        }
+    }
+
+    #[test]
+    fn safe_session_and_desktop_builtins_validate_and_route() {
+        let t = Instant::now();
+        let (o, c) = (Overlays::new(), Components::new(t));
+        let mut e = env();
+        assert_eq!(resolve("session.lock", &e, &o, &c).unwrap_err().code, ErrorCode::Unavailable);
+        assert_eq!(resolve("notifications.toggle-dnd", &e, &o, &c).unwrap_err().code, ErrorCode::Unavailable);
+        assert_eq!(resolve("app.launch", &e, &o, &c).unwrap_err().code, ErrorCode::Unavailable);
+        assert_eq!(resolve("workspace.focus", &e, &o, &c).unwrap(), Route::WorkspaceFocus);
+
+        e.loginctl = Some("/bin/loginctl".into());
+        e.gtk_launch = Some("/bin/gtk-launch".into());
+        e.buses.insert(NOTIFICATIONS_BUS.into());
+        assert_eq!(resolve("session.lock", &e, &o, &c).unwrap(), Route::Launch { argv: vec!["/bin/loginctl".into(), "lock-session".into()] });
+        assert!(matches!(resolve("notifications.toggle-dnd", &e, &o, &c).unwrap(), Route::DbusCall { .. }));
+        assert_eq!(resolve("app.launch", &e, &o, &c).unwrap(), Route::AppLaunch { launcher: "/bin/gtk-launch".into() });
+        assert!(valid_desktop_id("io.github.design_nexus.nyx.Notes.desktop"));
+        assert!(!valid_desktop_id("../evil"));
+        assert!(!valid_desktop_id("a/b"));
     }
 
     #[test]

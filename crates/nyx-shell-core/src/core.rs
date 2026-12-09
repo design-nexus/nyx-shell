@@ -58,6 +58,7 @@ pub enum BridgeCmd {
     /// Emit `Panel1.Opened("nyx-shell:ID")` so the GTK panels close.
     Announce(String),
     Toggle { bus: String, reply: Option<ReplyTo> },
+    Call { bus: String, path: String, interface: String, method: String, reply: Option<ReplyTo> },
 }
 
 /// The GTK panels' layer surfaces, by `Panel1` id: a panel is open while one is mapped.
@@ -464,11 +465,36 @@ impl Core {
         let routed = json!(Routed { routed: route.label() });
         match route {
             Route::Panel1Toggle { bus } => self.effects.push(Effect::Bridge(BridgeCmd::Toggle { bus, reply: Some((id, reply)) })),
+            Route::DbusCall { bus, path, interface, method } => {
+                self.effects.push(Effect::Bridge(BridgeCmd::Call { bus, path, interface, method, reply: Some((id, reply)) }));
+            }
             Route::Switcher { line } => {
                 let path = self.env.switcher_socket.clone().expect("checked by resolve");
                 self.effects.push(Effect::Switcher { path, line, reply: (id, reply) })
             }
             Route::Launch { argv } => self.effects.push(Effect::Launch { argv, reply: (id, reply) }),
+            Route::WorkspaceFocus => {
+                let Some(ws) = args.as_ref().and_then(|v| v.get("workspace")).and_then(|v| v.as_i64()) else {
+                    return answer(reply, id, Err(err(ErrorCode::Invalid, "workspace must be a positive integer")));
+                };
+                if !(1..=100).contains(&ws) {
+                    return answer(reply, id, Err(err(ErrorCode::Invalid, "workspace must be between 1 and 100")));
+                }
+                let action = nyx_shell_proto::WorkspaceAction::Focus { workspace: ws.to_string() };
+                match compositor::workspace_dispatch(&action) {
+                    Ok(step) => self.effects.push(Effect::Dispatch { steps: vec![step], reply: Some((id, reply)) }),
+                    Err(e) => answer(reply, id, Err(e)),
+                }
+            }
+            Route::AppLaunch { launcher } => {
+                let Some(desktop_id) = args.as_ref().and_then(|v| v.get("desktop_id")).and_then(|v| v.as_str()) else {
+                    return answer(reply, id, Err(err(ErrorCode::Invalid, "desktop_id must be a string")));
+                };
+                if !actions::valid_desktop_id(desktop_id) {
+                    return answer(reply, id, Err(err(ErrorCode::Invalid, "invalid desktop_id")));
+                }
+                self.effects.push(Effect::Launch { argv: vec![launcher, desktop_id.to_owned()], reply: (id, reply) });
+            }
             Route::Overlay { id: overlay } => {
                 let r = self.overlay_op(|o, d, l| o.toggle(&overlay, d, l), &overlay);
                 answer(reply, id, r.map(|_| routed));

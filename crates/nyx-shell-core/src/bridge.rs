@@ -23,8 +23,12 @@ pub async fn run(tx: mpsc::UnboundedSender<Msg>, mut cmds: mpsc::UnboundedReceiv
             tracing::warn!(error = %e, "no session bus: the GTK panels' actions are unavailable");
             let _ = tx.send(Msg::Dbus(false));
             while let Some(cmd) = cmds.recv().await {
-                if let BridgeCmd::Toggle { reply: Some((id, reply)), .. } = cmd {
-                    let _ = reply.send(Reply::err(id, ErrorBody::new(ErrorCode::Unavailable, "no session bus")));
+                match cmd {
+                    BridgeCmd::Toggle { reply: Some((id, reply)), .. }
+                    | BridgeCmd::Call { reply: Some((id, reply)), .. } => {
+                        let _ = reply.send(Reply::err(id, ErrorBody::new(ErrorCode::Unavailable, "no session bus")));
+                    }
+                    _ => {}
                 }
             }
             return;
@@ -66,13 +70,33 @@ async fn command(conn: &Connection, cmd: BridgeCmd) {
                 });
             }
         }
+        BridgeCmd::Call { bus, path, interface, method, reply } => {
+            let r = tokio::time::timeout(
+                TIMEOUT,
+                conn.call_method(Some(bus.as_str()), path.as_str(), Some(interface.as_str()), method.as_str(), &()),
+            )
+            .await;
+            let result = match r {
+                Ok(Ok(_)) => Ok(serde_json::json!(Routed { routed: "dbus".into() })),
+                Ok(Err(e)) => Err(ErrorBody::new(ErrorCode::Unavailable, format!("{bus}: {e}"))),
+                Err(_) => Err(ErrorBody::new(ErrorCode::Unavailable, format!("{bus} didn't answer"))),
+            };
+            if let Some((id, reply)) = reply {
+                let _ = reply.send(match result {
+                    Ok(v) => Reply::ok(id, v),
+                    Err(e) => Reply::err(id, e),
+                });
+            }
+        }
     }
 }
 
 async fn watch_names(conn: &Connection, tx: mpsc::UnboundedSender<Msg>) {
     let Ok(dbus) = zbus::fdo::DBusProxy::new(conn).await else { return };
     let Ok(mut changes) = dbus.receive_name_owner_changed().await else { return };
-    for (_, bus) in PANEL1 {
+    let mut watched: Vec<&str> = PANEL1.iter().map(|(_, b)| *b).collect();
+    watched.push(crate::actions::NOTIFICATIONS_BUS);
+    for bus in &watched {
         let Ok(name) = zbus::names::BusName::try_from(*bus) else { continue };
         let present = dbus.name_has_owner(name).await.unwrap_or(false);
         let _ = tx.send(Msg::BusOwner { bus: (*bus).into(), present });
@@ -80,7 +104,7 @@ async fn watch_names(conn: &Connection, tx: mpsc::UnboundedSender<Msg>) {
     while let Some(signal) = changes.next().await {
         let Ok(args) = signal.args() else { continue };
         let name = args.name().as_str();
-        if PANEL1.iter().any(|(_, b)| *b == name) {
+        if watched.contains(&name) {
             let _ = tx.send(Msg::BusOwner { bus: name.into(), present: args.new_owner().is_some() });
         }
     }
