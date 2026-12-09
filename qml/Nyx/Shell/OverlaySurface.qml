@@ -31,7 +31,7 @@ PanelWindow {
     readonly property string pinnedScreen: Quickshell.env("NYX_SHELL_SCREEN") || ""
     readonly property bool keyboardOff: Quickshell.env("NYX_SHELL_NO_KEYBOARD") === "1"
     readonly property string wantedScreen: pinnedScreen || (overlayState && overlayState.monitor) || DesktopState.activeMonitorName
-    readonly property var targetScreen: Quickshell.screens.find(s => s.name === wantedScreen) || null
+    readonly property var targetScreen: Quickshell.screens.find(s => s.name === wantedScreen) || (pinnedScreen ? null : (Quickshell.screens[0] || null))
 
     function policy() {
         const p = {

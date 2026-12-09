@@ -36,15 +36,28 @@ Scope {
     property real level: 0
     property bool muted: false
     property string text: ""
+    property string customIcon: ""
+    property bool showBar: true
     property var last: ({})
     readonly property bool panelOpen: !!(cc.state.panel && cc.state.panel.open)
 
     ShellComponent {
         componentId: "nyx.osd"
+        actions: ["shell.osd.show"]
         overlays: ["nyx.osd"]
+        onInvoked: (action, args) => {
+            osd.customIcon = (args && args.icon) ? String(args.icon) : "";
+            osd.showBar = !!(args && args.level !== undefined && args.level !== null);
+            const lvl = osd.showBar ? Math.max(0, Math.min(1, Number(args.level))) : 0;
+            const muted = !!(args && args.muted);
+            const txt = (args && args.text) ? String(args.text) : "";
+            osd.show("custom", lvl, muted, txt);
+        }
     }
 
     function show(k, level, muted, text) {
+        if (k !== "custom")
+            osd.showBar = (k !== "mic");
         kind = k;
         osd.level = level;
         osd.muted = muted;
@@ -145,7 +158,7 @@ Scope {
             border.color: Style.alpha(Style.border, 0.55)
             // A screen reader announces the change as it shows.
             Accessible.role: Accessible.AlertMessage
-            Accessible.name: ({ volume: "Volume", mic: "Microphone", brightness: "Brightness", keyboard: "Keyboard light" })[osd.kind] || ""
+            Accessible.name: ({ volume: "Volume", mic: "Microphone", brightness: "Brightness", keyboard: "Keyboard light" })[osd.kind] || osd.text
             Accessible.description: osd.muted && osd.kind !== "keyboard" ? "muted" : osd.text
             opacity: surface.shown ? 1 : 0
             Behavior on opacity {
@@ -171,6 +184,8 @@ Scope {
                         return "display-brightness-symbolic";
                     case "keyboard":
                         return "keyboard-brightness-symbolic";
+                    case "custom":
+                        return osd.customIcon;
                     }
                     return "";
                 }
@@ -182,7 +197,7 @@ Scope {
                 anchors.rightMargin: 12
                 anchors.verticalCenter: parent.verticalCenter
                 height: 6
-                visible: osd.kind !== "mic"
+                visible: osd.showBar
                 value: Math.min(1, osd.level)
                 fill: osd.muted ? Style.dimText : osd.level > 1 ? Style.warning : Style.accent
             }
@@ -191,8 +206,8 @@ Scope {
                 anchors.right: parent.right
                 anchors.rightMargin: 16
                 anchors.verticalCenter: parent.verticalCenter
-                width: osd.kind === "mic" ? parent.width - 70 : 52
-                horizontalAlignment: osd.kind === "mic" ? Text.AlignLeft : Text.AlignRight
+                width: !osd.showBar ? parent.width - 70 : 52
+                horizontalAlignment: !osd.showBar ? Text.AlignLeft : Text.AlignRight
                 text: osd.text
                 font.features: { "tnum": 1 }
                 font.weight: Font.Medium
