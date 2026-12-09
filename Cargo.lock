@@ -1051,16 +1051,6 @@ dependencies = [
 [[package]]
 name = "nyx-config"
 version = "0.1.0"
-source = "git+https://github.com/design-nexus/nyx-system.git?rev=3f3c454cdf34cfce571a5ff3802a25817e9301f9#3f3c454cdf34cfce571a5ff3802a25817e9301f9"
-dependencies = [
- "anyhow",
- "serde",
- "toml",
-]
-
-[[package]]
-name = "nyx-config"
-version = "0.1.0"
 source = "git+https://github.com/nyxos-project/nyx-system.git?rev=3f3c454cdf34cfce571a5ff3802a25817e9301f9#3f3c454cdf34cfce571a5ff3802a25817e9301f9"
 dependencies = [
  "anyhow",
@@ -1106,7 +1096,7 @@ dependencies = [
  "futures-util",
  "libc",
  "notify",
- "nyx-config 0.1.0 (git+https://github.com/design-nexus/nyx-system.git?rev=3f3c454cdf34cfce571a5ff3802a25817e9301f9)",
+ "nyx-config",
  "nyx-desktop",
  "nyx-peer",
  "nyx-shell-proto",
@@ -1169,7 +1159,7 @@ name = "nyx-theme-core"
 version = "0.2.0"
 source = "git+https://github.com/design-nexus/nyx-design.git?rev=914b14ec5574ca04cbb985b571cfbfb0a42aae15#914b14ec5574ca04cbb985b571cfbfb0a42aae15"
 dependencies = [
- "nyx-config 0.1.0 (git+https://github.com/nyxos-project/nyx-system.git?rev=3f3c454cdf34cfce571a5ff3802a25817e9301f9)",
+ "nyx-config",
  "nyx-core",
  "serde",
  "serde_json",
